@@ -36,7 +36,7 @@
   header h1 { font-size: 20px; margin: 0; }
   header .pc { font-size: 13px; color: var(--muted); text-align: right; }
   main { padding: 12px 16px calc(env(safe-area-inset-bottom) + 88px); max-width: 640px; margin: 0 auto; }
-  nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; display: grid; grid-template-columns: repeat(4, 1fr); background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; display: grid; grid-template-columns: repeat(5, 1fr); background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
   nav button { background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; padding: 8px 2px 10px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
   nav button svg { width: 24px; height: 24px; }
   nav button[aria-selected="true"] { color: var(--accent); font-weight: 600; }
@@ -116,6 +116,7 @@
   <button data-tab="status" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Status</button>
   <button data-tab="decide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg><span>Decide <span class="badge hide" id="bWait"></span></span></button>
   <button data-tab="merges"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8 6c6 0 8 2 8 3.5"/></svg><span>Merges <span class="badge hide" id="bPr"></span></span></button>
+  <button data-tab="tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.4 5.6L20 9.2l-4.3 3.9 1.2 5.9L12 16l-4.9 3 1.2-5.9L4 9.2l5.6-.6z"/></svg><span>New tools <span class="badge hide" id="bTools"></span></span></button>
   <button data-tab="lanes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4v16M12 4v16M19 4v16"/></svg>Lanes</button>
 </nav>
 <div class="toast" id="toast"></div>
@@ -126,6 +127,7 @@ const CFG = {
   owner: 'TheDreamCultureMovement',
   repos: { dcm: 'TheDreamCultureMovement/dream-culture-movement', market: 'TheDreamCultureMovement/dream-culture-market' },
   requestIssue: 714,
+  queueIssue: 935,   // the builders' to-do list
   laneNames: { A: 'Scripts (M1; M6 paused)', B: 'Visuals & Video', C: 'Delivery & System', D: 'Revenue (M7)', R: 'Tool Watch', M: 'Market website', X: 'Access (Tab 8.2)' },
 };
 const KEY = 'dcmRemoteToken';
@@ -134,7 +136,7 @@ try { token = localStorage.getItem(KEY); } catch (e) { token = null; }
 let tab = 'status';
 let decideSub = 'decide';   // Decide tab: 'decide' (questions) or 'read' (finished research to read)
 const OLD_DAYS = 7;         // a question with no movement for this long goes in "Old"
-const data = { status: null, waiting: [], reading: [], prs: [], inprog: [], attended: [], today: { prs: [], closed: [] }, requests: [], loadedAt: 0, error: '' };
+const data = { status: null, waiting: [], tools: [], reading: [], prs: [], inprog: [], attended: [], today: { prs: [], closed: [] }, requests: [], loadedAt: 0, error: '' };
 const qcache = {};       // latest comment, choices and recommendation per question
 const open = {};          // expanded items
 const pending = {};       // request id -> label, until a result arrives
@@ -213,7 +215,9 @@ async function loadAll() {
     const allOpen = [...w1, ...w2];
     const has = (i, n) => (i.labels || []).some((l) => l.name === n);
     data.open = allOpen;
-    data.waiting = allOpen.filter((i) => has(i, 'needs-anthony')).sort((a, b) => a.number - b.number);
+    // New Claude features (Tool Watch, Dec 2026) have their own tab, so they stay out of Decide.
+    data.tools = allOpen.filter((i) => i.repoKey === 'dcm' && has(i, 'claude-feature') && has(i, 'needs-anthony')).sort((a, b) => b.number - a.number);
+    data.waiting = allOpen.filter((i) => has(i, 'needs-anthony') && !has(i, 'claude-feature')).sort((a, b) => a.number - b.number);
     // Finished research and Tool Watch digests (ruling 2026-11-10): read, then "Got it" or decide.
     const pr = (i) => (has(i, 'p1') ? 1 : has(i, 'p2') ? 2 : has(i, 'p3') ? 3 : 4);
     data.reading = allOpen.filter((i) => has(i, 'for-reading') && !has(i, 'needs-anthony'))
@@ -497,6 +501,69 @@ function viewDecide() {
   if (data.status && !data.status.locks) h += '<p class="meta">Lock checks appear once the PC runs the updated watcher (reopen the DCM Hub).</p>';
   return h;
 }
+// ---------- New tools: Claude features found by the Monday Tool Watch ----------
+// Each card is a job issue labelled claude-feature + needs-anthony. Three answers:
+//   Builder job  -> approved, added to the builders' queue (#935) right away
+//   Test with me -> kept for a session with Anthony present (label attended-waiting)
+//   Skip         -> closed as not planned
+// Nothing here needs the PC.
+function viewTools() {
+  let h = '<p class="meta">New Claude features the Monday Tool Watch found that could help DCM. Pick one answer for each.</p>';
+  if (!data.tools.length) return h + '<div class="empty">No new Claude features waiting. The next check is Monday morning.</div>';
+  return h + data.tools.map((i) => {
+    const key = 'dcm#' + i.number; const c = card(i.body);
+    return `<div class="card"><div class="meta">DCM #${i.number} · found ${ago(i.created_at)}</div><h3>${esc(i.title.replace(/^\[Claude feature\]\s*/i, ''))}</h3>`
+      + cardHtml(c, ['What it does', 'Why it matters', 'Needs you'])
+      + `<div style="display:grid;gap:8px;margin-top:10px">`
+      + `<button class="primary" data-act="tool-build" data-key="${key}">Builder job</button>`
+      + `<button class="secondary" data-act="tool-test" data-key="${key}">Test with me</button>`
+      + `<button class="secondary" data-act="tool-skip" data-key="${key}">Skip</button></div>`
+      + `<p class="meta"><a href="${esc(i.html_url)}" target="_blank" rel="noopener">Read the whole job on GitHub</a></p></div>`;
+  }).join('');
+}
+const today = () => new Date().toLocaleDateString('en-CA');   // YYYY-MM-DD, phone's own date
+function withStatus(body, status) {
+  return /^\s*\**Status:\**.*$/m.test(body || '') ? body.replace(/^(\s*)\**Status:\**.*$/m, `$1**Status:** ${status}`) : body;
+}
+// Adds "- #N — title" to the Queue section of #935, above the parked-lines comment.
+// Re-reads #935 right before writing, changes nothing else, and does nothing if #N is listed already.
+function queueWith(body, n, title) {
+  if (new RegExp('^- #' + n + '\\b', 'm').test(body)) return null;
+  const line = `- #${n} — ${title.replace(/\s+/g, ' ').slice(0, 90)} (approved ${today()} from DCM Remote)`;
+  const mark = body.indexOf('<!-- One job per line');
+  if (mark >= 0) return body.slice(0, mark) + line + '\n' + body.slice(mark);
+  const q = body.search(/^## Queue.*$/m);
+  if (q < 0) throw new Error('Could not find the Queue list on #' + CFG.queueIssue + '. Nothing was changed there.');
+  const eol = body.indexOf('\n', q);
+  return body.slice(0, eol + 1) + line + '\n' + body.slice(eol + 1);
+}
+async function toolAction(act, key) {
+  const n = key.split('#')[1]; const repo = CFG.repos.dcm;
+  const i = data.tools.find((x) => String(x.number) === n); if (!i) return;
+  const sign = '\n\n— Anthony (DCM Remote)';
+  if (act === 'tool-build') {
+    await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: `Approved by Anthony (${today()}): build it as a builder job.` + sign } });
+    const fresh = await api(`repos/${repo}/issues/${n}`);
+    await api(`repos/${repo}/issues/${n}`, { method: 'PATCH', body: { body: withStatus(fresh.body, `Approved by Anthony (${today()}, from DCM Remote). Queued for the cloud builders (#${CFG.queueIssue}).`) } });
+    try { await api(`repos/${repo}/issues/${n}/labels/needs-anthony`, { method: 'DELETE' }); } catch (e) {}
+    const q = await api(`repos/${repo}/issues/${CFG.queueIssue}`);
+    const nb = queueWith(q.body || '', n, i.title.replace(/^\[Claude feature\]\s*/i, ''));
+    if (nb) await api(`repos/${repo}/issues/${CFG.queueIssue}`, { method: 'PATCH', body: { body: nb } });
+    toast('Approved. It is in the builders\' queue for tonight.');
+  } else if (act === 'tool-test') {
+    await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: `Test with Anthony present (${today()}). Not a builder job: it waits for a session with me.` + sign } });
+    const fresh = await api(`repos/${repo}/issues/${n}`);
+    await api(`repos/${repo}/issues/${n}`, { method: 'PATCH', body: { body: withStatus(fresh.body, `Test job with Anthony present (chosen ${today()} from DCM Remote). Not for the cloud builders.`) } });
+    await api(`repos/${repo}/issues/${n}/labels`, { method: 'POST', body: { labels: ['attended-waiting'] } });
+    try { await api(`repos/${repo}/issues/${n}/labels/needs-anthony`, { method: 'DELETE' }); } catch (e) {}
+    toast('Saved for a session with you.');
+  } else if (act === 'tool-skip') {
+    await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: `Skipped (${today()}): not for DCM right now.` + sign } });
+    await api(`repos/${repo}/issues/${n}`, { method: 'PATCH', body: { state: 'closed', state_reason: 'not_planned' } });
+    toast('Skipped.');
+  }
+  await loadAll();
+}
 function isAccessPr(p) { return /^lane\/x/.test(p.head.ref) || (p.labels || []).some((l) => l.name === 'access'); }
 // Mirrors the PC's "ready" rule for merge-all (remote-watcher.ps1, Add-AllReady).
 const HOLD_LABELS = ['hold', 'needs-anthony', 'attended-waiting'];
@@ -645,11 +712,12 @@ function render() {
   $('#pc').classList.toggle('pcbad', !!data.loadedAt && pc.cls === 'bad');
   document.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
   const nb = data.loadedAt ? blockers().length : 0; const bw = $('#bWait'); bw.textContent = nb; bw.classList.toggle('hide', !nb);
+  const bt = $('#bTools'); bt.textContent = data.tools.length; bt.classList.toggle('hide', !data.tools.length);
   const bp = $('#bPr'); bp.textContent = data.prs.length; bp.classList.toggle('hide', !data.prs.length);
   let h = data.error ? `<div class="warn">${esc(data.error)}</div>` : '';
   if (data.loadedAt) h += offlineBanner();
   if (!data.loadedAt && !data.error) h += '<div class="empty">Loading…</div>';
-  else h += ({ status: viewStatus, decide: viewDecide, merges: viewMerges, lanes: viewLanes })[tab]();
+  else h += ({ status: viewStatus, decide: viewDecide, tools: viewTools, merges: viewMerges, lanes: viewLanes })[tab]();
   const typed = {}; let focusId = null;
   document.querySelectorAll('#main textarea[id], #main input[type=text][id]').forEach((el) => { if (el.value) typed[el.id] = el.value; if (el === document.activeElement) focusId = el.id; });
   main.innerHTML = h;
@@ -936,6 +1004,12 @@ document.addEventListener('click', async (ev) => {
     } else if (act === 'drop' && !confirm('Drop #' + n + '? It is closed as "not planned". You can reopen it on GitHub.')) return;
     t.disabled = true;
     try { await issueAction(act, key, text); } catch (e) { t.disabled = false; toast(e.message); }
+  } else if (act === 'tool-build' || act === 'tool-test' || act === 'tool-skip') {
+    const n = key.split('#')[1];
+    const ask = { 'tool-build': `Make #${n} a builder job? It goes into the builders' queue and can be built tonight.`, 'tool-test': `Keep #${n} for a session with you present?`, 'tool-skip': `Skip #${n}? It is closed as "not planned". You can reopen it on GitHub.` }[act];
+    if (!confirm(ask)) return;
+    t.disabled = true;
+    try { await toolAction(act, key); } catch (e) { t.disabled = false; toast(e.message); }
   } else if (act === 'toggle') {
     open[key] = !open[key]; render();
   } else if (act === 'answer') {
