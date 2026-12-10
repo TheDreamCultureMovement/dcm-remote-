@@ -81,6 +81,13 @@
   .stats b { display:block; font-size:22px; } .stats span { font-size:12px; color:var(--muted); }
   .pill { display:inline-block; font-size:12px; font-weight:600; border-radius:8px; padding:1px 8px; margin-top:4px; }
   .pill.ok { background:var(--ok-bg); color:var(--ok); } .pill.bad { background:var(--bad-bg); color:var(--bad); } .pill.wait { background:var(--wait-bg); color:var(--wait); } .pill.idle { background:var(--idle-bg); color:var(--muted); }
+  .pipe { display:grid; grid-template-columns:1fr 10px 1fr 10px 1fr 10px 1fr; align-items:center; margin:8px 0 4px; }
+  .pipe button { border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:12px; padding:8px 2px; font:inherit; text-align:center; }
+  .pipe button[aria-pressed="true"] { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  .pipe b { display:block; font-size:20px; } .pipe span { font-size:12px; } .pipe i { color:var(--muted); font-style:normal; text-align:center; }
+  .sum { margin:8px 0 0; line-height:1.45; } .sum span { display:block; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; }
+  .sum ul { margin:4px 0 0; padding-left:18px; } .sum li { margin:3px 0; }
+  button.link { background:none; border:0; padding:6px 0 0; color:var(--accent); font:inherit; font-weight:600; }
   .qrow { display:grid; grid-template-columns:24px 1fr; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 12px; margin-bottom:6px; }
   .qn { color:var(--muted); font-weight:600; }
   .seg2 { display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--idle-bg); border-radius:12px; padding:4px; margin-bottom:12px; }
@@ -122,7 +129,7 @@
 <nav id="nav" class="hide">
   <button data-tab="builders" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg><span>Builders <span class="badge hide" id="bBuild"></span></span></button>
   <button data-tab="decide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg><span>Decide <span class="badge hide" id="bWait"></span></span></button>
-  <button data-tab="tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.4 5.6L20 9.2l-4.3 3.9 1.2 5.9L12 16l-4.9 3 1.2-5.9L4 9.2l5.6-.6z"/></svg><span>New tools <span class="badge hide" id="bTools"></span></span></button>
+  <button data-tab="tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.4 5.6L20 9.2l-4.3 3.9 1.2 5.9L12 16l-4.9 3 1.2-5.9L4 9.2l5.6-.6z"/></svg><span>Proposed <span class="badge hide" id="bTools"></span></span></button>
 </nav>
 <div class="toast" id="toast"></div>
 <dialog id="dlg"></dialog>
@@ -139,6 +146,8 @@ const KEY = 'dcmRemoteToken';
 let token = null;
 try { token = localStorage.getItem(KEY); } catch (e) { token = null; }
 let tab = 'builders';
+let stage = 'ready';      // Builders tab: ready, building, prs, merged
+const more = {};          // expanded summaries
 let decideSub = 'decide';   // Decide tab: 'decide' (questions) or 'read' (finished research to read)
 const OLD_DAYS = 7;         // a question with no movement for this long goes in "Old"
 const data = { status: null, queue: null, prd: {}, waiting: [], tools: [], reading: [], prs: [], inprog: [], attended: [], today: { prs: [], closed: [] }, requests: [], loadedAt: 0, error: '' };
@@ -221,8 +230,9 @@ async function loadAll() {
     const has = (i, n) => (i.labels || []).some((l) => l.name === n);
     data.open = allOpen;
     // New Claude features (Tool Watch, Dec 2026) have their own tab, so they stay out of Decide.
-    data.tools = allOpen.filter((i) => i.repoKey === 'dcm' && has(i, 'claude-feature') && has(i, 'needs-anthony')).sort((a, b) => b.number - a.number);
-    data.waiting = allOpen.filter((i) => has(i, 'needs-anthony') && !has(i, 'claude-feature')).sort((a, b) => a.number - b.number);
+    const proposed = (i) => i.repoKey === 'dcm' && has(i, 'needs-anthony') && ['claude-feature', 'capability', 'savings'].some((l) => has(i, l));
+    data.tools = allOpen.filter(proposed).sort((a, b) => b.number - a.number);
+    data.waiting = allOpen.filter((i) => has(i, 'needs-anthony') && !proposed(i)).sort((a, b) => a.number - b.number);
     // Finished research and Tool Watch digests (ruling 2026-11-10): read, then "Got it" or decide.
     const pr = (i) => (has(i, 'p1') ? 1 : has(i, 'p2') ? 2 : has(i, 'p3') ? 3 : 4);
     data.reading = allOpen.filter((i) => has(i, 'for-reading') && !has(i, 'needs-anthony'))
@@ -579,51 +589,72 @@ function prState(p) {
     default: return { cls: 'wait', word: 'Checking', text: 'GitHub is still working out whether it can merge.' };
   }
 }
+// Purpose and capabilities of a job, from its plain-words card and its Build section.
+function sectionLines(body, name, max) {
+  const m = (body || '').match(new RegExp('^##\\s+' + name + '[^\n]*\n([\\s\\S]*?)(?=^##\\s|$(?![\\s\\S]))', 'mi'));
+  if (!m) return [];
+  return m[1].split('\n').map((l) => l.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim()).filter((l) => l && !/^<!--/.test(l)).slice(0, max);
+}
+function summaryHtml(key, body, opts = {}) {
+  const c = {}; for (const [k, v] of Object.entries(card(body))) c[k] = v.replace(/\*\*/g, '').replace(/`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  let h = '';
+  if (c['What it does']) h += `<p class="sum"><span>What it does</span>${esc(c['What it does'])}</p>`;
+  if (c['Why it matters']) h += `<p class="sum"><span>Why it matters</span>${esc(c['Why it matters'])}</p>`;
+  if (!h) { const plain = (body || '').replace(/[#*`>]/g, '').replace(/\s+/g, ' ').trim(); h = `<p class="sum">${esc(plain.slice(0, 260) || 'No summary written on this one yet.')}${plain.length > 260 ? '…' : ''}</p>`; }
+  if (!more[key]) return h + `<button class="link" data-act="more" data-key="${esc(key)}">Show more</button>`;
+  if (c.Status) h += `<p class="sum"><span>Status</span>${esc(c.Status)}</p>`;
+  if (c['Needs you']) h += `<p class="sum"><span>Needs you</span>${esc(c['Needs you'])}</p>`;
+  const build = sectionLines(body, opts.buildHeading || '(?:Build|What changed|Details)', 8);
+  if (build.length) h += `<div class="sum"><span>${opts.buildLabel || 'What gets built'}</span><ul>${build.map((l) => `<li>${esc(l.slice(0, 220))}</li>`).join('')}</ul></div>`;
+  return h + `<button class="link" data-act="more" data-key="${esc(key)}">Show less</button>`;
+}
 function builderAlerts() {
   const red = (data.open || []).filter((i) => (i.labels || []).some((l) => l.name === 'nightly-red') || /^Main is red/.test(i.title)).length;
   return (red ? 1 : 0) + data.prs.filter((p) => prState(p).cls === 'bad').length;
 }
 function viewBuilders() {
-  const parts = queueParts(); const states = parts.active.map(lineState);
-  const count = (k) => states.filter((x) => x.kind === k).length;
-  const ready = count('ready'), building = count('building'), you = count('you');
+  const parts = queueParts(); const states = parts.active.map(lineState).filter((x) => x.kind !== 'other');
   const red = (data.open || []).filter((i) => (i.labels || []).some((l) => l.name === 'nightly-red') || /^Main is red/.test(i.title));
+  const since = new Date(); since.setDate(since.getDate() - 3);
+  const merged = (data.recent || []).filter((p) => p.merged_at && new Date(p.merged_at) >= since).sort((a, b) => new Date(b.merged_at) - new Date(a.merged_at));
+  const building = (data.open || []).filter((i) => (i.labels || []).some((l) => l.name === 'in-progress'));
+  const queued = states.filter((x) => ['ready', 'blocked', 'you'].includes(x.kind));
   let h = '';
   if (red.length) {
     const top = [...red].sort((x, y) => y.number - x.number)[0];
     h += `<div class="alarm" role="alert"><b>⚠️ Main failed its checks</b><p>Newest report: #${top.number} ${esc(top.title)} (${ago(top.created_at)}) · <a href="${esc(top.html_url)}" target="_blank" rel="noopener">open</a></p>${red.length > 1 ? `<p>${red.length - 1} older report${red.length > 2 ? 's are' : ' is'} still open on GitHub.</p>` : ''}</div>`;
   }
-  // Tonight
-  const nx = upcoming(false).slice(0, 3);
-  h += '<h2>Next up</h2><div class="card">' + nx.map((x, k) => `<p${k ? ' class="meta"' : ''}><b>${clock(x.h, x.m)}</b> · ${esc(x.what)} <span class="meta">(${inWords(x.wait)})</span></p>`).join('') + '</div>';
-  // Numbers
-  const nWait = blockers().length;
-  h += `<div class="stats"><div><b>${ready}</b><span>ready</span></div><div><b>${building}</b><span>building</span></div><div><b>${data.prs.length}</b><span>PRs open</span></div><button data-tab="decide"><b>${nWait}</b><span>need you</span></button></div>`;
-  // Waiting to merge
-  if (data.prs.length) {
-    h += '<h2>Waiting to merge</h2>';
+  const nx = upcoming(false)[0];
+  h += `<p class="meta">Next: <b>${clock(nx.h, nx.m)}</b> ${esc(nx.what)} (${inWords(nx.wait)}). Builders run hourly 11:17 PM to 5:27 AM.</p>`;
+  const st = [['ready', 'Queue', queued.length], ['building', 'Building', building.length], ['prs', 'PRs', data.prs.length], ['merged', 'Merged', merged.length]];
+  h += '<div class="pipe">' + st.map(([k, label, n], i) => `<button data-act="stage" data-key="${k}" aria-pressed="${stage === k}"><b>${n}</b><span>${label}</span></button>${i < 3 ? '<i>›</i>' : ''}`).join('') + '</div>';
+  const jobHead = (rk, n, title, meta, pill, cls) => `<div class="card"><div class="meta">${rk === 'market' ? 'Market' : 'DCM'} ${meta}</div><h3>${esc(title)}</h3>${pill ? `<span class="pill ${cls}">${esc(pill)}</span>` : ''}`;
+  const findIssue = (rk, n) => (data.open || []).find((x) => x.repoKey === rk && x.number === n);
+  if (stage === 'ready') {
+    const ready = queued.filter((x) => x.kind === 'ready'), wait = queued.filter((x) => x.kind !== 'ready');
+    h += `<h2>Ready to go to the builders (${ready.length})</h2>`;
+    h += ready.length ? ready.map((x) => jobHead(x.rk, x.n, `#${x.n} ` + x.name, `job · in line #${states.indexOf(x) + 1}`, 'Ready', 'ok') + summaryHtml(x.rk + '#' + x.n, x.i && x.i.body) + `<p class="meta"><a href="${esc(x.i.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('') : '<div class="empty">Nothing is ready right now.</div>';
+    if (wait.length) h += `<h2>In the queue but waiting (${wait.length})</h2>` + wait.map((x) => jobHead(x.rk, x.n, `#${x.n} ` + x.name, `job · in line #${states.indexOf(x) + 1}`, x.why, x.kind === 'you' ? 'bad' : 'wait') + summaryHtml(x.rk + '#' + x.n, x.i && x.i.body) + `<p class="meta"><a href="${esc(x.i.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('');
+    if (parts.failed.length) h += '<h2>Failed or skipped</h2><div class="card">' + parts.failed.map((l) => `<p class="meta">${esc(l)}</p>`).join('') + '</div>';
+    h += '<p class="meta">The 9:13 PM check tops the queue up with jobs you approved. Approve proposed jobs on the Proposed tab.</p>';
+  } else if (stage === 'building') {
+    h += `<h2>Being built now (${building.length})</h2>`;
+    h += building.length ? building.map((i) => jobHead(i.repoKey, i.number, `#${i.number} ${i.title}`, `job · started ${ago(i.updated_at)}`, 'A builder is on it', 'wait') + summaryHtml(i.repoKey + '#' + i.number, i.body) + `<p class="meta"><a href="${esc(i.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('') : `<div class="empty">No builder is working right now. Next run ${nextRun()}.</div>`;
+  } else if (stage === 'prs') {
+    h += `<h2>Built, waiting to merge (${data.prs.length})</h2>`;
+    if (!data.prs.length) h += '<div class="empty">No open PRs.</div>';
     for (const p of [...data.prs].sort((a, b) => a.number - b.number)) {
-      const st = prState(p); const key = p.repoKey + '#' + p.number;
-      h += `<div class="card"><div class="meta">${p.repoKey === 'market' ? 'Market' : 'DCM'} PR #${p.number} · ${ago(p.created_at)}</div><h3>${esc(p.title)}</h3><p><span class="pill ${st.cls}">${esc(st.word)}</span> ${esc(st.text)}</p>`;
-      if (st.update) h += `<div class="btns" style="grid-template-columns:1fr"><button class="primary" data-act="pr-update" data-key="${key}">Update from main</button></div>`;
-      if (st.merge) h += `<div class="btns" style="grid-template-columns:1fr"><button class="primary" data-act="pr-merge-market" data-key="${key}">Merge</button></div>`;
-      if (st.ask) h += `<textarea id="ans-pr-${key}" placeholder="Your answer to the builder"></textarea><div class="btns" style="grid-template-columns:1fr"><button class="primary" data-act="pr-answer" data-key="${key}">Send answer</button></div>`;
+      const s2 = prState(p); const key = p.repoKey + '#' + p.number;
+      h += jobHead(p.repoKey, p.number, p.title, `PR #${p.number} · opened ${ago(p.created_at)}`, s2.word, s2.cls) + `<p class="meta">${esc(s2.text)}</p>` + summaryHtml('pr-' + key, p.body, { buildHeading: '(?:What changed|Build|Details|Changes)', buildLabel: 'What changed' });
+      if (s2.update) h += `<div class="btns" style="grid-template-columns:1fr"><button class="primary" data-act="pr-update" data-key="${key}">Update from main</button></div>`;
+      if (s2.merge) h += `<div class="btns" style="grid-template-columns:1fr"><button class="primary" data-act="pr-merge-market" data-key="${key}">Merge</button></div>`;
+      if (s2.ask) h += `<textarea id="ans-pr-${key}" placeholder="Your answer to the builder"></textarea><div class="btns" style="grid-template-columns:1fr"><button class="primary" data-act="pr-answer" data-key="${key}">Send answer</button></div>`;
       h += `<p class="meta"><a href="${esc(p.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`;
     }
+  } else {
+    h += `<h2>Merged in the last 3 days (${merged.length})</h2>`;
+    h += merged.length ? merged.map((p) => jobHead(p.repoKey, p.number, p.title, `PR #${p.number} · merged ${ago(p.merged_at)}`, p.repoKey === 'dcm' ? 'Live in DCM' : 'Live on the Market site', 'ok') + summaryHtml('m-' + p.repoKey + '#' + p.number, p.body, { buildHeading: '(?:What changed|Build|Details|Changes)', buildLabel: 'What changed' }) + `<p class="meta"><a href="${esc(p.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('') : '<div class="empty">Nothing merged in the last 3 days.</div>';
   }
-  // Queue
-  h += `<h2>Queue (${states.length})</h2>`;
-  if (!states.length) h += '<div class="empty">The queue is empty. The 9:13 PM check adds approved jobs.</div>';
-  const cls = { ready: 'ok', building: 'wait', built: 'ok', you: 'bad', blocked: 'wait', done: 'idle', other: 'idle' };
-  h += states.slice(0, 12).map((x, k) => x.kind === 'other' ? '' : `<div class="qrow"><span class="qn">${k + 1}</span><div><div>${x.rk === 'market' ? 'Market ' : ''}#${x.n} ${esc(x.name)}</div><span class="pill ${cls[x.kind]}">${esc(x.why)}</span></div></div>`).join('');
-  if (states.length > 12) h += `<p class="meta">…and ${states.length - 12} more.</p>`;
-  // Problems
-  if (parts.failed.length) h += '<h2>Failed or skipped</h2><div class="card">' + parts.failed.map((l) => `<p class="meta">${esc(l)}</p>`).join('') + '</div>';
-  // Finished
-  const since = new Date(); since.setHours(since.getHours() - 24);
-  const fin = (data.recent || []).filter((p) => /^build\//.test(p.head.ref) && new Date(p.created_at) >= since).sort((a, b) => b.number - a.number);
-  h += `<h2>Built in the last 24 hours (${fin.length})</h2>`;
-  h += fin.length ? '<div class="card">' + fin.map((p) => `<p>${p.merged_at ? '✅' : p.state === 'closed' ? '✖️' : '⏳'} ${p.repoKey === 'market' ? 'Market ' : ''}PR #${p.number} ${esc(p.title)} <span class="meta">${p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : 'waiting'}</span></p>`).join('') + '</div>' : '<div class="empty">Nothing built in the last 24 hours.</div>';
   h += `<h2>This phone</h2><div class="card"><p class="meta">Updated ${ago(new Date(data.loadedAt).toISOString())}. Your GitHub key is stored only on this phone.</p><button class="secondary" data-act="forget">Change key</button></div>`;
   return h;
 }
@@ -635,15 +666,17 @@ function viewBuilders() {
 //   Skip         -> closed as not planned
 // Nothing here needs the PC.
 function viewTools() {
-  let h = '<p class="meta">New Claude features the Monday Tool Watch found that could help DCM. Pick one answer for each.</p>';
-  if (!data.tools.length) return h + '<div class="empty">No new Claude features waiting. The next check is Monday morning.</div>';
+  let h = '<p class="meta">Jobs Tool Watch and the Console coach proposed: new Claude features, savings and new capabilities. Nothing is built until you pick Builder job.</p>';
+  if (!data.tools.length) return h + '<div class="empty">No proposed jobs waiting. Tool Watch checks again Monday at 8:38 AM.</div>';
   return h + data.tools.map((i) => {
-    const key = 'dcm#' + i.number; const c = card(i.body);
-    return `<div class="card"><div class="meta">DCM #${i.number} · found ${ago(i.created_at)}</div><h3>${esc(i.title.replace(/^\[Claude feature\]\s*/i, ''))}</h3>`
-      + cardHtml(c, ['What it does', 'Why it matters', 'Needs you'])
+    const key = 'dcm#' + i.number; const has = (l) => (i.labels || []).some((x) => x.name === l);
+    const kind = has('claude-feature') ? ['New Claude feature', 'ok'] : has('savings') ? ['Saves money', 'wait'] : ['New capability', 'ok'];
+    const test = /with Anthony|paid/i.test(i.title + ' ' + (card(i.body)['Needs you'] || ''));
+    return `<div class="card"><div class="meta">DCM #${i.number} · proposed ${ago(i.created_at)}${has('claude-console') ? ' · by the Console coach' : ' · by Tool Watch'}</div><h3>${esc(i.title.replace(/^\[Claude feature\]\s*/i, ''))}</h3><span class="pill ${kind[1]}">${kind[0]}</span>${test ? ' <span class="pill wait">Needs you present</span>' : ''}`
+      + summaryHtml('p-' + key, i.body)
       + `<div style="display:grid;gap:8px;margin-top:10px">`
-      + `<button class="primary" data-act="tool-build" data-key="${key}">Builder job</button>`
-      + `<button class="secondary" data-act="tool-test" data-key="${key}">Test with me</button>`
+      + `<button class="${test ? 'secondary' : 'primary'}" data-act="tool-build" data-key="${key}">Builder job</button>`
+      + `<button class="${test ? 'primary' : 'secondary'}" data-act="tool-test" data-key="${key}">Test with me</button>`
       + `<button class="secondary" data-act="tool-skip" data-key="${key}">Skip</button></div>`
       + `<p class="meta"><a href="${esc(i.html_url)}" target="_blank" rel="noopener">Read the whole job on GitHub</a></p></div>`;
   }).join('');
@@ -676,7 +709,7 @@ async function toolAction(act, key) {
     const q = await api(`repos/${repo}/issues/${CFG.queueIssue}`);
     const nb = queueWith(q.body || '', n, i.title.replace(/^\[Claude feature\]\s*/i, ''));
     if (nb) await api(`repos/${repo}/issues/${CFG.queueIssue}`, { method: 'PATCH', body: { body: nb } });
-    toast('Approved. It is in the builders\' queue for tonight.');
+    toast('Approved. It is in the builders\' queue.');
   } else if (act === 'tool-test') {
     await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: `Test with Anthony present (${today()}). Not a builder job: it waits for a session with me.` + sign } });
     const fresh = await api(`repos/${repo}/issues/${n}`);
@@ -1129,6 +1162,10 @@ document.addEventListener('click', async (ev) => {
     } else if (act === 'drop' && !confirm('Drop #' + n + '? It is closed as "not planned". You can reopen it on GitHub.')) return;
     t.disabled = true;
     try { await issueAction(act, key, text); } catch (e) { t.disabled = false; toast(e.message); }
+  } else if (act === 'stage') {
+    stage = key; render(); window.scrollTo(0, 0);
+  } else if (act === 'more') {
+    more[key] = !more[key]; render();
   } else if (act === 'pr-update') {
     const [rk, n] = key.split('#');
     if (!confirm(`Bring PR #${n} up to date with main? GitHub does it; nothing merges.`)) return;
