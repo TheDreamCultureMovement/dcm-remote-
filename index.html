@@ -81,13 +81,17 @@
   .stats b { display:block; font-size:22px; } .stats span { font-size:12px; color:var(--muted); }
   .pill { display:inline-block; font-size:12px; font-weight:600; border-radius:8px; padding:1px 8px; margin-top:4px; }
   .pill.ok { background:var(--ok-bg); color:var(--ok); } .pill.bad { background:var(--bad-bg); color:var(--bad); } .pill.wait { background:var(--wait-bg); color:var(--wait); } .pill.idle { background:var(--idle-bg); color:var(--muted); }
-  .pipe { display:grid; grid-template-columns:1fr 10px 1fr 10px 1fr 10px 1fr; align-items:center; margin:8px 0 4px; }
+  .pipe { position:sticky; top:var(--hdr, 56px); z-index:4; background:var(--bg); padding:6px 0; display:grid; grid-template-columns:1fr 10px 1fr 10px 1fr 10px 1fr; align-items:center; margin:8px 0 4px; }
   .pipe button { border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:12px; padding:8px 2px; font:inherit; text-align:center; }
   .pipe button[aria-pressed="true"] { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
   .pipe b { display:block; font-size:20px; } .pipe span { font-size:12px; } .pipe i { color:var(--muted); font-style:normal; text-align:center; }
   .sum { margin:8px 0 0; line-height:1.45; } .sum span { display:block; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; }
   .sum ul { margin:4px 0 0; padding-left:18px; } .sum li { margin:3px 0; }
   button.link { background:none; border:0; padding:6px 0 0; color:var(--accent); font:inherit; font-weight:600; }
+  .pipe button { position:relative; } .pipe em.badge { position:absolute; top:-7px; right:-4px; font-style:normal; font-size:10px; background:var(--bad); color:#fff; border-radius:8px; padding:1px 5px; }
+  .bcard.on { border:2px solid var(--accent); } .bhead { display:flex; justify-content:space-between; align-items:center; } .bhead h3 { margin:0; }
+  .now { background:var(--ok-bg); border-radius:10px; padding:8px 10px; margin-top:8px; } .now .sum span, .now .meta { color:var(--ok); }
+  .card.start { padding:10px 12px; } button:disabled { opacity:.45; }
   .qrow { display:grid; grid-template-columns:24px 1fr; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 12px; margin-bottom:6px; }
   .qn { color:var(--muted); font-weight:600; }
   .seg2 { display:grid; grid-template-columns:1fr 1fr; gap:4px; background:var(--idle-bg); border-radius:12px; padding:4px; margin-bottom:12px; }
@@ -140,6 +144,12 @@ const CFG = {
   repos: { dcm: 'TheDreamCultureMovement/dream-culture-movement', market: 'TheDreamCultureMovement/dream-culture-market' },
   requestIssue: 714,
   queueIssue: 935,   // the builders' to-do list
+  remote: 'TheDreamCultureMovement/dcm-remote-',   // this app's repo: holds the "Start builders" helper
+  builders: [
+    { n: 1, does: 'DCM and Market jobs', m: 17 },
+    { n: 2, does: 'DCM jobs', m: 22 },
+    { n: 3, does: 'DCM jobs', m: 27 },
+  ],
   laneNames: { A: 'Scripts (M1; M6 paused)', B: 'Visuals & Video', C: 'Delivery & System', D: 'Revenue (M7)', R: 'Tool Watch', M: 'Market website', X: 'Access (Tab 8.2)' },
 };
 const KEY = 'dcmRemoteToken';
@@ -150,7 +160,7 @@ let stage = 'ready';      // Builders tab: ready, building, prs, merged
 const more = {};          // expanded summaries
 let decideSub = 'decide';   // Decide tab: 'decide' (questions) or 'read' (finished research to read)
 const OLD_DAYS = 7;         // a question with no movement for this long goes in "Old"
-const data = { status: null, queue: null, prd: {}, waiting: [], tools: [], reading: [], prs: [], inprog: [], attended: [], today: { prs: [], closed: [] }, requests: [], loadedAt: 0, error: '' };
+const data = { status: null, queue: null, prd: {}, claims: {}, reports: [], starter: null, starterErr: '', waiting: [], tools: [], reading: [], prs: [], inprog: [], attended: [], today: { prs: [], closed: [] }, requests: [], loadedAt: 0, error: '' };
 const qcache = {};       // latest comment, choices and recommendation per question
 const open = {};          // expanded items
 const pending = {};       // request id -> label, until a result arrives
@@ -253,6 +263,27 @@ async function loadAll() {
     data.loadedAt = Date.now();
     data.queue = await api(`repos/${R.dcm}/issues/${CFG.queueIssue}`);
     data.recent = [...a1.map((p) => ({ ...p, repoKey: 'dcm' })), ...a2.map((p) => ({ ...p, repoKey: 'market' }))];
+    // Which builder has which job: the claim comment "Cloud builder N started this job." on each job
+    // being built now, and on each job whose PR opened in the last 6 hours.
+    const sixH = Date.now() - 6 * 3600e3;
+    const claimFor = [
+      ...data.open.filter((i) => (i.labels || []).some((l) => l.name === 'in-progress')).map((i) => ({ rk: i.repoKey, n: i.number })),
+      ...data.recent.filter((p) => /^build\//.test(p.head.ref) && new Date(p.created_at) >= sixH)
+        .map((p) => { const m = (p.body || '').match(/closes\s+#(\d+)/i); return m ? { rk: p.repoKey, n: +m[1], pr: p } : null; }).filter(Boolean),
+    ];
+    const claims = {};
+    await Promise.all(claimFor.map(async (c) => {
+      const key = c.rk + '#' + c.n;
+      try {
+        const cs = await api(`repos/${CFG.repos[c.rk]}/issues/${c.n}/comments?per_page=100`);
+        const mine = cs.filter((x) => /Cloud builder\s*(\d)?\s*started this job/i.test(x.body || '')).pop();
+        if (mine) { const b = (mine.body.match(/Cloud builder\s*(\d)/i) || [])[1]; claims[key] = { builder: b ? +b : null, at: mine.created_at, pr: c.pr || (claims[key] && claims[key].pr) }; }
+      } catch (e) {}
+    }));
+    data.claims = claims;
+    try { data.reports = (await api(`repos/${R.dcm}/issues/${CFG.queueIssue}/comments?per_page=50&since=${new Date(Date.now() - 2 * 864e5).toISOString()}`)).filter((c) => /^Cloud builder/i.test(c.body || '')); } catch (e) { data.reports = []; }
+    try { const r = await api(`repos/${CFG.remote}/actions/workflows/start-builders.yml/runs?per_page=1`); data.starter = (r.workflow_runs || [])[0] || null; data.starterErr = ''; }
+    catch (e) { data.starter = null; data.starterErr = e.message; }
     // mergeable_state is only on the single-PR answer, so read each open PR (a handful at most).
     const det = await Promise.all(data.prs.map((p) => api(`repos/${CFG.repos[p.repoKey]}/pulls/${p.number}`).then((d) => ({ ...d, repoKey: p.repoKey })).catch(() => null)));
     if (det.some((d) => d && d.mergeable_state === 'unknown')) {   // GitHub works it out on first ask; ask once more
@@ -608,6 +639,136 @@ function summaryHtml(key, body, opts = {}) {
   if (build.length) h += `<div class="sum"><span>${opts.buildLabel || 'What gets built'}</span><ul>${build.map((l) => `<li>${esc(l.slice(0, 220))}</li>`).join('')}</ul></div>`;
   return h + `<button class="link" data-act="more" data-key="${esc(key)}">Show less</button>`;
 }
+// ---------- Builder cards ----------
+function builderCards() {
+  const now = nyNow(); let h = '';
+  for (const b of CFG.builders) {
+    const mine = Object.entries(data.claims).filter(([, c]) => c.builder === b.n);
+    const cur = mine.filter(([k]) => (data.open || []).some((i) => i.repoKey + '#' + i.number === k && (i.labels || []).some((l) => l.name === 'in-progress')));
+    const done = mine.filter(([k, c]) => c.pr && !cur.some(([k2]) => k2 === k));
+    const rep = data.reports.filter((c) => new RegExp('^Cloud builder ' + b.n + '\\b', 'i').test(c.body)).pop();
+    const nextH = [23, 0, 1, 2, 3, 4, 5].map((hh) => ({ hh, w: ((hh * 60 + b.m) - now + 1440) % 1440 })).sort((x, y) => x.w - y.w)[0];
+    const working = cur.length > 0;
+    h += `<div class="card bcard${working ? ' on' : ''}"><div class="bhead"><h3>Builder ${b.n}</h3><span class="pill ${working ? 'ok' : 'idle'}">${working ? 'Working' : 'Idle'}</span></div><p class="meta">${esc(b.does)} · next run ${clock(nextH.hh, b.m)} (${inWords(nextH.w)})</p>`;
+    for (const [k, c] of cur) {
+      const [rk, n] = k.split('#'); const i = data.open.find((x) => x.repoKey === rk && String(x.number) === n);
+      h += `<div class="now"><div class="meta">Now building · started ${ago(c.at)}</div><b>${rk === 'market' ? 'Market ' : ''}#${n} ${esc(i ? i.title : '')}</b>` + (i ? summaryHtml('b-' + k, i.body) : '') + '</div>';
+    }
+    if (done.length) h += '<div class="meta" style="margin-top:8px">Built this run</div>' + done.map(([k, c]) => `<p>✅ ${c.pr.repoKey === 'market' ? 'Market ' : ''}PR #${c.pr.number} ${esc(c.pr.title)}</p>`).join('');
+    if (!working && !done.length) h += `<p class="meta">${rep ? 'Last report ' + ago(rep.created_at) + ': ' + esc(rep.body.split('\n').slice(1).join(' ').replace(/[*#`]/g, '').trim().slice(0, 160)) + '…' : 'No report in the last 2 days.'}</p>`;
+    h += '</div>';
+  }
+  const unnamed = Object.entries(data.claims).filter(([k, c]) => !c.builder && (data.open || []).some((i) => i.repoKey + '#' + i.number === k && (i.labels || []).some((l) => l.name === 'in-progress')));
+  if (unnamed.length) h += '<p class="meta">Also being built (claimed before builders signed their number): ' + unnamed.map(([k]) => '#' + k.split('#')[1]).join(', ') + '</p>';
+  return h;
+}
+
+// ---------- Start builders ----------
+const START_GAP_MIN = 30;
+function starterHtml() {
+  const r = data.starter;
+  if (data.starterErr) return `<div class="card"><b>Start builders</b><p class="meta">Not set up yet on this phone (${esc(/404|403|Not Found/i.test(data.starterErr) ? 'your key cannot see the start helper' : data.starterErr)}). Follow the one-time setup steps.</p></div>`;
+  const mins = r ? (Date.now() - new Date(r.created_at)) / 60000 : 1e9;
+  const busy = r && (r.status !== 'completed' || (r.conclusion === 'success' && mins < START_GAP_MIN));
+  let line = '';
+  if (r) {
+    const what = r.status !== 'completed' ? 'starting now…' : r.conclusion === 'success' ? 'started' : 'did not start (tap to see why)';
+    line = `<p class="meta">Last start: ${esc(r.display_title || 'builders')} ${what} · ${ago(r.created_at)}${r.status === 'completed' && r.conclusion !== 'success' ? ` · <a href="${esc(r.html_url)}" target="_blank" rel="noopener">details</a>` : ''}</p>`;
+  }
+  return `<div class="card start"><div class="btns" style="grid-template-columns:2fr 1fr"><button class="primary" data-act="start" data-key="all" ${busy ? `disabled title="Builders were started ${Math.round(mins)} min ago; wait ${Math.max(1, Math.ceil(START_GAP_MIN - mins))} min"` : ''}>▶ Start all builders</button><button class="secondary" data-act="start-one" ${busy ? 'disabled title="Builders were started a few minutes ago"' : ''}>One…</button></div>${line}</div>`;
+}
+async function startBuilders(which) {
+  await api(`repos/${CFG.remote}/actions/workflows/start-builders.yml/dispatches`, { method: 'POST', body: { ref: 'main', inputs: { which } } });
+  toast(which === 'all' ? 'Starting all three builders. They show up under Building in a few minutes.' : `Starting builder ${which}.`);
+  setTimeout(loadAll, 6000);
+}
+
+// ---------- Failed jobs ----------
+function failedInfo(line) {
+  const mk = line.match(/^(TheDreamCultureMovement\/dream-culture-market)?#(\d+)/);
+  const nums = [...line.matchAll(/(?:^|,\s*)#(\d+)(?=[,\s])/g)].map((m) => +m[1]);
+  const why = line.replace(/^[^—]*—\s*/, '');
+  if (!mk) return { line, why, kind: 'other' };
+  const rk = mk[1] ? 'market' : 'dcm'; const n = +mk[2];
+  const i = (data.open || []).find((x) => x.repoKey === rk && x.number === n);
+  const has = (l) => i && (i.labels || []).some((x) => x.name === l);
+  const draft = data.prs.find((p) => p.repoKey === rk && p.draft && new RegExp('closes\\s+#' + n + '\\b', 'i').test(p.body || ''));
+  const base = { line, rk, n, nums: nums.length > 1 ? nums : [n], i, why };
+  if (!i) return { ...base, kind: 'closed' };
+  if (has('hold')) return { ...base, kind: 'hold' };
+  if (draft) return { ...base, kind: 'draft', draft };
+  if (has('needs-anthony')) return { ...base, kind: 'question' };
+  if (/waits? for/i.test(why)) return { ...base, kind: 'waits' };
+  if (/present|paid|with you|attended/i.test(why)) return { ...base, kind: 'present' };
+  return { ...base, kind: 'other' };
+}
+function failedCard(line) {
+  const f = failedInfo(line); const key = (f.rk || 'dcm') + '#' + (f.n || 0);
+  const title = f.i ? f.i.title : (f.n ? 'Job #' + f.n : 'Note');
+  const B = (act, label, primary) => `<button class="${primary ? 'primary' : 'secondary'}" data-act="${act}" data-key="${key}" data-line="${esc(line)}">${label}</button>`;
+  const kinds = {
+    closed: ['Already closed', 'idle', 'This job is closed, so the line is left over.', [B('f-clear', 'Clear', true)]],
+    hold: ['On hold', 'wait', 'You put it on hold. The builders skip it until you release it.', [B('f-release', 'Release hold', true), B('f-keep', 'Keep holding')]],
+    draft: ['Ran out of time', 'bad', `The builder left an unfinished draft (PR #${f.draft && f.draft.number}).`, [B('f-retry', 'Try again', true), B('f-drop', 'Drop')]],
+    question: ['Needs your answer', 'bad', 'A builder asked you a question. Answer it and the builders retry on their next run.', [B('f-answer', 'Answer', true), B('f-drop', 'Drop')]],
+    waits: ['Waiting', 'wait', 'Clears by itself once what it waits for is merged.', [B('f-clear', 'Clear note')]],
+    present: ['Needs you present', 'wait', 'It needs paid calls or your eye or ear, so a builder cannot do it alone.', [B('f-test', 'Test with me', true), B('f-drop', 'Drop')]],
+    other: ['Failed', 'bad', 'Read why below.', [B('f-retry-plain', 'Try again', true), B('f-test', 'Test with me'), B('f-drop', 'Drop')]],
+  };
+  const [word, cls, text, btns] = kinds[f.kind];
+  return `<div class="card"><div class="meta">${f.rk === 'market' ? 'Market ' : ''}${f.nums && f.nums.length > 1 ? f.nums.map((x) => '#' + x).join(', ') : f.n ? '#' + f.n : ''}</div><h3>${esc(title)}</h3><span class="pill ${cls}">${word}</span><p class="sum"><span>Why it stopped</span>${esc(f.why)}</p><p class="meta">${esc(text)}</p>`
+    + (f.i ? summaryHtml('f-' + key, f.i.body) : '')
+    + `<div class="btns" style="grid-template-columns:repeat(${btns.length},1fr)">${btns.join('')}</div></div>`;
+}
+// Re-reads #935 and changes only what fn returns. Never writes if nothing changed.
+async function edit935(fn) {
+  const q = await api(`repos/${CFG.repos.dcm}/issues/${CFG.queueIssue}`);
+  const nb = fn(q.body || '');
+  if (nb != null && nb !== q.body) await api(`repos/${CFG.repos.dcm}/issues/${CFG.queueIssue}`, { method: 'PATCH', body: { body: nb } });
+}
+const dropLine = (line) => (body) => body.split('\n').filter((l) => l.trim() !== '- ' + line.trim()).join('\n');
+const dropQueueLine = (rk, n) => (body) => body.split('\n').filter((l) => !new RegExp('^- ' + (rk === 'market' ? 'TheDreamCultureMovement\\/dream-culture-market' : '') + '#' + n + '\\s').test(l) || /→/.test(l)).join('\n');
+async function failedAction(act, key, line, t) {
+  const [rk, n] = key.split('#'); const repo = CFG.repos[rk]; const sign = '\n\n— Anthony (DCM Remote)';
+  const f = failedInfo(line);
+  const ask = {
+    'f-clear': 'Remove this line from the failed list? Nothing else changes.',
+    'f-release': `Release the hold on #${n}? The builders can take it on their next run.`,
+    'f-retry': `Try #${n} again? The unfinished draft PR #${f.draft && f.draft.number} is closed (its branch is kept) and the next builder starts fresh.`,
+    'f-retry-plain': `Try #${n} again? It stays in the queue and the next builder takes it.`,
+    'f-test': `Move #${n} out of the builders' queue, to a session with you present?`,
+    'f-drop': `Drop #${n}? It is closed as "not planned" and taken out of the queue. You can reopen it on GitHub.`,
+  }[act];
+  if (act === 'f-answer') { tab = 'decide'; decideSub = 'decide'; open[key] = true; render(); window.scrollTo(0, 0); return; }
+  if (act === 'f-keep') { toast('Left on hold.'); return; }
+  if (!confirm(ask)) return;
+  t.disabled = true;
+  try {
+    if (act === 'f-release') {
+      try { await api(`repos/${repo}/issues/${n}/labels/hold`, { method: 'DELETE' }); } catch (e) {}
+      await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: 'Hold released. The builders can take this again.' + sign } });
+    } else if (act === 'f-retry') {
+      await api(`repos/${CFG.repos[f.draft.repoKey]}/issues/${f.draft.number}/comments`, { method: 'POST', body: { body: 'Closed so a builder can try this job again from the start. The branch is kept.' + sign } });
+      await api(`repos/${CFG.repos[f.draft.repoKey]}/pulls/${f.draft.number}`, { method: 'PATCH', body: { state: 'closed' } });
+    } else if (act === 'f-retry-plain') {
+      await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: 'Try again: a builder can take this on the next run.' + sign } });
+    } else if (act === 'f-test') {
+      await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: 'Moved to a session with me present. Not a builder job for now.' + sign } });
+      await api(`repos/${repo}/issues/${n}/labels`, { method: 'POST', body: { labels: ['attended-waiting'] } });
+    } else if (act === 'f-drop') {
+      await api(`repos/${repo}/issues/${n}/comments`, { method: 'POST', body: { body: 'Dropped: not needed now.' + sign } });
+      await api(`repos/${repo}/issues/${n}`, { method: 'PATCH', body: { state: 'closed', state_reason: 'not_planned' } });
+    }
+    await edit935((body) => {
+      let b = dropLine(line)(body);
+      if (act === 'f-test' || act === 'f-drop') b = dropQueueLine(rk, n)(b);
+      return b;
+    });
+    toast({ 'f-clear': 'Cleared.', 'f-release': 'Released.', 'f-retry': 'Draft closed. A builder starts it fresh next run.', 'f-retry-plain': 'Back in line for the builders.', 'f-test': 'Saved for a session with you.', 'f-drop': 'Dropped.' }[act]);
+    await loadAll();
+  } catch (e) { t.disabled = false; toast(/403|not accessible/i.test(e.message) ? 'Your key cannot do this yet. Tap Change key and make the new key from the setup steps.' : e.message); }
+}
+
 function builderAlerts() {
   const red = (data.open || []).filter((i) => (i.labels || []).some((l) => l.name === 'nightly-red') || /^Main is red/.test(i.title)).length;
   return (red ? 1 : 0) + data.prs.filter((p) => prState(p).cls === 'bad').length;
@@ -626,8 +787,9 @@ function viewBuilders() {
   }
   const nx = upcoming(false)[0];
   h += `<p class="meta">Next: <b>${clock(nx.h, nx.m)}</b> ${esc(nx.what)} (${inWords(nx.wait)}). Builders run hourly 11:17 PM to 5:27 AM.</p>`;
-  const st = [['ready', 'Queue', queued.length], ['building', 'Building', building.length], ['prs', 'PRs', data.prs.length], ['merged', 'Merged', merged.length]];
-  h += '<div class="pipe">' + st.map(([k, label, n], i) => `<button data-act="stage" data-key="${k}" aria-pressed="${stage === k}"><b>${n}</b><span>${label}</span></button>${i < 3 ? '<i>›</i>' : ''}`).join('') + '</div>';
+  const st = [['ready', 'Queue', queued.length, parts.failed.length], ['building', 'Building', building.length], ['prs', 'PRs', data.prs.length], ['merged', 'Merged', merged.length]];
+  h += starterHtml();
+  h += '<div class="pipe">' + st.map(([k, label, n, bad], i) => `<button data-act="stage" data-key="${k}" aria-pressed="${stage === k}"><b>${n}</b><span>${label}</span>${bad ? `<em class="badge">${bad} failed</em>` : ''}</button>${i < 3 ? '<i>›</i>' : ''}`).join('') + '</div>';
   const jobHead = (rk, n, title, meta, pill, cls) => `<div class="card"><div class="meta">${rk === 'market' ? 'Market' : 'DCM'} ${meta}</div><h3>${esc(title)}</h3>${pill ? `<span class="pill ${cls}">${esc(pill)}</span>` : ''}`;
   const findIssue = (rk, n) => (data.open || []).find((x) => x.repoKey === rk && x.number === n);
   if (stage === 'ready') {
@@ -635,11 +797,10 @@ function viewBuilders() {
     h += `<h2>Ready to go to the builders (${ready.length})</h2>`;
     h += ready.length ? ready.map((x) => jobHead(x.rk, x.n, `#${x.n} ` + x.name, `job · in line #${states.indexOf(x) + 1}`, 'Ready', 'ok') + summaryHtml(x.rk + '#' + x.n, x.i && x.i.body) + `<p class="meta"><a href="${esc(x.i.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('') : '<div class="empty">Nothing is ready right now.</div>';
     if (wait.length) h += `<h2>In the queue but waiting (${wait.length})</h2>` + wait.map((x) => jobHead(x.rk, x.n, `#${x.n} ` + x.name, `job · in line #${states.indexOf(x) + 1}`, x.why, x.kind === 'you' ? 'bad' : 'wait') + summaryHtml(x.rk + '#' + x.n, x.i && x.i.body) + `<p class="meta"><a href="${esc(x.i.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('');
-    if (parts.failed.length) h += '<h2>Failed or skipped</h2><div class="card">' + parts.failed.map((l) => `<p class="meta">${esc(l)}</p>`).join('') + '</div>';
+    if (parts.failed.length) h += `<h2>Failed or skipped (${parts.failed.length})</h2>` + parts.failed.map(failedCard).join('');
     h += '<p class="meta">The 9:13 PM check tops the queue up with jobs you approved. Approve proposed jobs on the Proposed tab.</p>';
   } else if (stage === 'building') {
-    h += `<h2>Being built now (${building.length})</h2>`;
-    h += building.length ? building.map((i) => jobHead(i.repoKey, i.number, `#${i.number} ${i.title}`, `job · started ${ago(i.updated_at)}`, 'A builder is on it', 'wait') + summaryHtml(i.repoKey + '#' + i.number, i.body) + `<p class="meta"><a href="${esc(i.html_url)}" target="_blank" rel="noopener">Open on GitHub</a></p></div>`).join('') : `<div class="empty">No builder is working right now. Next run ${nextRun()}.</div>`;
+    h += builderCards();
   } else if (stage === 'prs') {
     h += `<h2>Built, waiting to merge (${data.prs.length})</h2>`;
     if (!data.prs.length) h += '<div class="empty">No open PRs.</div>';
@@ -855,8 +1016,8 @@ function viewSetup(msg) {
   <ol class="steps">
     <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → new fine-grained token</a> (signed in as ${esc(CFG.owner)}).</li>
     <li>Name: <b>DCM Remote</b>. Expiration: 90 days.</li>
-    <li>Repository access: <b>Only select repositories</b> → dream-culture-movement and dream-culture-market.</li>
-    <li>Permissions → Repository: <b>Issues: Read and write</b>, <b>Pull requests: Read and write</b>, <b>Contents: Read and write</b> (so \"Update from main\" can bring a PR up to date). Nothing else.</li>
+    <li>Repository access: <b>Only select repositories</b> → dream-culture-movement, dream-culture-market and dcm-remote-.</li>
+    <li>Permissions → Repository: <b>Issues: Read and write</b>, <b>Pull requests: Read and write</b>, <b>Contents: Read and write</b> (so \"Update from main\" can bring a PR up to date), <b>Actions: Read and write</b> (so \"Start builders\" works). Nothing else.</li>
     <li>Generate the token, copy it, and paste it below.</li>
   </ol>
   <input type="password" id="tok" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -879,6 +1040,7 @@ function render() {
   const typed = {}; let focusId = null;
   document.querySelectorAll('#main textarea[id], #main input[type=text][id]').forEach((el) => { if (el.value) typed[el.id] = el.value; if (el === document.activeElement) focusId = el.id; });
   main.innerHTML = h;
+  document.documentElement.style.setProperty('--hdr', document.querySelector('header').offsetHeight + 'px');
   for (const [id, v] of Object.entries(typed)) { const el = document.getElementById(id); if (el && !el.value) el.value = v; }
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); }
   if (rv.on) rvLive();
@@ -1162,6 +1324,14 @@ document.addEventListener('click', async (ev) => {
     } else if (act === 'drop' && !confirm('Drop #' + n + '? It is closed as "not planned". You can reopen it on GitHub.')) return;
     t.disabled = true;
     try { await issueAction(act, key, text); } catch (e) { t.disabled = false; toast(e.message); }
+  } else if (act === 'start' || act === 'start-one') {
+    let which = 'all';
+    if (act === 'start-one') { which = (prompt('Start which builder? Type 1, 2 or 3.\n1 = DCM and Market jobs, 2 and 3 = DCM jobs') || '').trim(); if (!/^[123]$/.test(which)) return; }
+    else if (!confirm('Start all three builders now? Each takes up to 3 ready jobs and uses your Claude plan like a night run.')) return;
+    t.disabled = true;
+    try { await startBuilders(which); } catch (e) { t.disabled = false; toast(/403|404|not accessible/i.test(e.message) ? 'Your key cannot start the builders yet. Follow the one-time setup steps.' : e.message); }
+  } else if (act && act.startsWith('f-')) {
+    failedAction(act, key, t.dataset.line, t);
   } else if (act === 'stage') {
     stage = key; render(); window.scrollTo(0, 0);
   } else if (act === 'more') {
@@ -1272,6 +1442,19 @@ document.addEventListener('click', async (ev) => {
     sendRequest(lane === 'all' ? 'start all' : 'start ' + lane.toLowerCase(), 'start ' + lane);
   }
 });
+
+// Swipe left or right on the Builders tab to move between stages.
+const STAGES = ['ready', 'building', 'prs', 'merged'];
+let sw = null;
+document.addEventListener('touchstart', (e) => { if (tab === 'builders' && e.touches.length === 1 && !e.target.closest('textarea, input, .pipe')) sw = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() }; }, { passive: true });
+document.addEventListener('touchend', (e) => {
+  if (!sw) return; const t0 = sw; sw = null;
+  const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
+  if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.8 || Date.now() - t0.t > 700) return;
+  const k = STAGES.indexOf(stage) + (dx < 0 ? 1 : -1);
+  if (k < 0 || k >= STAGES.length) return;
+  stage = STAGES[k]; render(); window.scrollTo(0, 0);
+}, { passive: true });
 
 render();
 if (token) loadAll();
