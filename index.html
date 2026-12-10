@@ -716,8 +716,8 @@ function failedCard(line) {
     draft: ['Ran out of time', 'bad', `The builder left an unfinished draft (PR #${f.draft && f.draft.number}).`, [B('f-retry', 'Try again', true), B('f-drop', 'Drop')]],
     question: ['Needs your answer', 'bad', 'A builder asked you a question. Answer it and the builders retry on their next run.', [B('f-answer', 'Answer', true), B('f-drop', 'Drop')]],
     waits: ['Waiting', 'wait', 'Clears by itself once what it waits for is merged.', [B('f-clear', 'Clear note')]],
-    present: ['Needs you present', 'wait', 'It needs paid calls or your eye or ear, so a builder cannot do it alone.', [B('f-test', 'Test with me', true), B('f-drop', 'Drop')]],
-    other: ['Failed', 'bad', 'Read why below.', [B('f-retry-plain', 'Try again', true), B('f-test', 'Test with me'), B('f-drop', 'Drop')]],
+    present: ['Paid test', 'wait', 'It needs paid test calls, which you don\'t run from the phone. Skip closes it for good.', [B('f-drop', 'Skip')]],
+    other: ['Failed', 'bad', 'Read why below.', [B('f-retry-plain', 'Try again', true), B('f-drop', 'Drop')]],
   };
   const [word, cls, text, btns] = kinds[f.kind];
   return `<div class="card"><div class="meta">${f.rk === 'market' ? 'Market ' : ''}${f.nums && f.nums.length > 1 ? f.nums.map((x) => '#' + x).join(', ') : f.n ? '#' + f.n : ''}</div><h3>${esc(title)}</h3><span class="pill ${cls}">${word}</span><p class="sum"><span>Why it stopped</span>${esc(f.why)}</p><p class="meta">${esc(text)}</p>`
@@ -741,7 +741,7 @@ async function failedAction(act, key, line, t) {
     'f-retry': `Try #${n} again? The unfinished draft PR #${f.draft && f.draft.number} is closed (its branch is kept) and the next builder starts fresh.`,
     'f-retry-plain': `Try #${n} again? It stays in the queue and the next builder takes it.`,
     'f-test': `Move #${n} out of the builders' queue, to a session with you present?`,
-    'f-drop': `Drop #${n}? It is closed as "not planned" and taken out of the queue. You can reopen it on GitHub.`,
+    'f-drop': `${f.kind === 'present' ? 'Skip' : 'Drop'} #${n}? It is closed as "not planned" and taken out of the queue. You can reopen it on GitHub.`,
   }[act];
   if (act === 'f-answer') { tab = 'decide'; decideSub = 'decide'; open[key] = true; render(); window.scrollTo(0, 0); return; }
   if (act === 'f-keep') { toast('Left on hold.'); return; }
@@ -831,17 +831,17 @@ function viewBuilders() {
 //   Skip         -> closed as not planned
 // Nothing here needs the PC.
 function viewTools() {
-  let h = '<p class="meta">Jobs Tool Watch and the Console coach proposed: new Claude features, savings and new capabilities. Nothing is built until you pick Builder job.</p>';
+  let h = '<p class="meta">Jobs Tool Watch and the Console coach proposed: new Claude features, savings and new capabilities. Nothing is built until you pick Builder job. Jobs that need paid tests show only Skip.</p>';
   if (!data.tools.length) return h + '<div class="empty">No proposed jobs waiting. Tool Watch checks again Monday at 8:38 AM.</div>';
   return h + data.tools.map((i) => {
     const key = 'dcm#' + i.number; const has = (l) => (i.labels || []).some((x) => x.name === l);
     const kind = has('claude-feature') ? ['New Claude feature', 'ok'] : has('savings') ? ['Saves money', 'wait'] : ['New capability', 'ok'];
-    const test = /with Anthony|paid/i.test(i.title + ' ' + (card(i.body)['Needs you'] || ''));
-    return `<div class="card"><div class="meta">DCM #${i.number} · proposed ${ago(i.created_at)}${has('claude-console') ? ' · by the Console coach' : ' · by Tool Watch'}</div><h3>${esc(i.title.replace(/^\[Claude feature\]\s*/i, ''))}</h3><span class="pill ${kind[1]}">${kind[0]}</span>${test ? ' <span class="pill wait">Needs you present</span>' : ''}`
+    // Anthony never runs paid tests from the phone (9 Dec 2026, option b): those show only Skip.
+    const test = /with Anthony|paid|present/i.test(i.title + ' ' + (card(i.body)['Needs you'] || ''));
+    return `<div class="card"><div class="meta">DCM #${i.number} · proposed ${ago(i.created_at)}${has('claude-console') ? ' · by the Console coach' : ' · by Tool Watch'}</div><h3>${esc(i.title.replace(/^\[Claude feature\]\s*/i, ''))}</h3><span class="pill ${kind[1]}">${kind[0]}</span>${test ? ' <span class="pill wait">Paid test</span>' : ''}`
       + summaryHtml('p-' + key, i.body)
       + `<div style="display:grid;gap:8px;margin-top:10px">`
-      + `<button class="${test ? 'secondary' : 'primary'}" data-act="tool-build" data-key="${key}">Builder job</button>`
-      + `<button class="${test ? 'primary' : 'secondary'}" data-act="tool-test" data-key="${key}">Test with me</button>`
+      + (test ? `<p class="meta">Needs paid test calls, which you don't run from the phone. Skip closes it for good.</p>` : `<button class="primary" data-act="tool-build" data-key="${key}">Builder job</button>`)
       + `<button class="secondary" data-act="tool-skip" data-key="${key}">Skip</button></div>`
       + `<p class="meta"><a href="${esc(i.html_url)}" target="_blank" rel="noopener">Read the whole job on GitHub</a></p></div>`;
   }).join('');
