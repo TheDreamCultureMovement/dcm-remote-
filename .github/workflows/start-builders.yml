@@ -1,7 +1,9 @@
 # Starts the DCM cloud builders on demand, from the "Start builders" button in DCM Remote.
-# The phone asks GitHub to run this; this asks Claude to start each builder's scheduled task
-# through its API trigger. The builder tokens live only in this repo's Actions secrets
-# (BUILDER1_TOKEN, BUILDER2_TOKEN, BUILDER3_TOKEN) and are never sent to the phone.
+# The phone asks GitHub to run this. This fires ONE scheduled task, "DCM builder starter",
+# through its API trigger; the starter then starts the chosen builders.
+# Secrets (repo Settings > Secrets and variables > Actions), never sent to the phone:
+#   STARTER_URL    the starter task's Fire URL
+#   STARTER_TOKEN  the starter task's API token
 name: Start builders
 run-name: "Start builders: ${{ inputs.which == 'all' && 'all three' || format('builder {0}', inputs.which) }}"
 
@@ -23,44 +25,32 @@ concurrency:
 jobs:
   fire:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - name: Start the builders
+      - name: Ask the starter task to start the builders
         env:
           WHICH: ${{ inputs.which }}
-          BUILDER1_TOKEN: ${{ secrets.BUILDER1_TOKEN }}
-          BUILDER2_TOKEN: ${{ secrets.BUILDER2_TOKEN }}
-          BUILDER3_TOKEN: ${{ secrets.BUILDER3_TOKEN }}
+          STARTER_URL: ${{ secrets.STARTER_URL }}
+          STARTER_TOKEN: ${{ secrets.STARTER_TOKEN }}
         run: |
           set -u
-          declare -A TRIG=( [1]=trig_01PTtVfRkgS9hpSusVTzsAt6 [2]=trig_01XpNvHM4g4z1jp9edRwZWby [3]=trig_01NmRKcYuu9K2MgmKEgC6GK7 )
-          if [ "$WHICH" = all ]; then LIST="1 2 3"; else LIST="$WHICH"; fi
-          failed=0; first=1
-          for n in $LIST; do
-            # Same 5-minute-style spacing as the night schedule, shortened: lets each builder
-            # claim its first job before the next one looks at the queue.
-            [ $first -eq 1 ] || sleep 90; first=0
-            tokvar="BUILDER${n}_TOKEN"; tok="${!tokvar:-}"
-            if [ -z "$tok" ]; then
-              echo "::error::Secret $tokvar is missing. Add it under Settings > Secrets and variables > Actions."
-              echo "- Builder $n: not started (secret $tokvar missing)" >> "$GITHUB_STEP_SUMMARY"; failed=1; continue
-            fi
-            code=$(curl -sS -o resp.json -w '%{http_code}' -X POST \
-              "https://api.anthropic.com/v1/claude_code/routines/${TRIG[$n]}/fire" \
-              -H "Authorization: Bearer $tok" \
-              -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
-              -H "anthropic-version: 2023-06-01" \
-              -H "Content-Type: application/json" \
-              -d '{"text":"Started from the Start builders button in DCM Remote."}') || code=000
-            if [ "${code:0:1}" = 2 ]; then
-              url=$(jq -r '.claude_code_session_url // empty' resp.json)
-              echo "Builder $n started."
-              echo "- Builder $n: started ${url}" >> "$GITHUB_STEP_SUMMARY"
-            else
-              msg=$(jq -r '.error.message // .message // empty' resp.json 2>/dev/null | head -c 200)
-              echo "::error::Builder $n did not start (HTTP $code) $msg"
-              echo "- Builder $n: did not start (HTTP $code) $msg" >> "$GITHUB_STEP_SUMMARY"; failed=1
-            fi
-          done
+          if [ -z "${STARTER_URL:-}" ] || [ -z "${STARTER_TOKEN:-}" ]; then
+            echo "::error::Secret STARTER_URL or STARTER_TOKEN is missing. Add them under Settings > Secrets and variables > Actions."
+            echo "- Not started: secret STARTER_URL or STARTER_TOKEN is missing" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          case "$STARTER_URL" in https://api.anthropic.com/*/fire) ;; *) echo "::error::STARTER_URL does not look like a Fire URL"; exit 1;; esac
+          code=$(curl -sS -o resp.json -w '%{http_code}' -X POST "$STARTER_URL" \
+            -H "Authorization: Bearer $STARTER_TOKEN" \
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "Content-Type: application/json" \
+            -d "{\"text\":\"which: $WHICH\"}") || code=000
+          if [ "${code:0:1}" = 2 ]; then
+            echo "Starter fired for: $WHICH"
+            echo "- Starter fired: start builder(s) $WHICH" >> "$GITHUB_STEP_SUMMARY"
+          else
+            msg=$(jq -r '.error.message // .message // empty' resp.json 2>/dev/null | head -c 200)
+            echo "::error::The starter did not start (HTTP $code) $msg"
+            echo "- Not started (HTTP $code) $msg" >> "$GITHUB_STEP_SUMMARY"; rm -f resp.json; exit 1
+          fi
           rm -f resp.json
-          exit $failed
