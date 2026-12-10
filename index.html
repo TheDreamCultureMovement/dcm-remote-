@@ -281,7 +281,7 @@ async function loadAll() {
       } catch (e) {}
     }));
     data.claims = claims;
-    try { data.reports = (await api(`repos/${R.dcm}/issues/${CFG.queueIssue}/comments?per_page=50&since=${new Date(Date.now() - 2 * 864e5).toISOString()}`)).filter((c) => /^Cloud builder/i.test(c.body || '')); } catch (e) { data.reports = []; }
+    try { data.reports = (await api(`repos/${R.dcm}/issues/${CFG.queueIssue}/comments?per_page=50&since=${new Date(Date.now() - 2 * 864e5).toISOString()}`)).filter((c) => /^\W*(cloud )?builder (\d )?report/i.test(c.body || '')); } catch (e) { data.reports = []; }
     try { const r = await api(`repos/${CFG.remote}/actions/workflows/start-builders.yml/runs?per_page=1`); data.starter = (r.workflow_runs || [])[0] || null; data.starterErr = ''; }
     catch (e) { data.starter = null; data.starterErr = e.message; }
     // mergeable_state is only on the single-PR answer, so read each open PR (a handful at most).
@@ -646,7 +646,7 @@ function builderCards() {
     const mine = Object.entries(data.claims).filter(([, c]) => c.builder === b.n);
     const cur = mine.filter(([k]) => (data.open || []).some((i) => i.repoKey + '#' + i.number === k && (i.labels || []).some((l) => l.name === 'in-progress')));
     const done = mine.filter(([k, c]) => c.pr && !cur.some(([k2]) => k2 === k));
-    const rep = data.reports.filter((c) => new RegExp('^Cloud builder ' + b.n + '\\b', 'i').test(c.body)).pop();
+    const rep = data.reports.filter((c) => new RegExp('^\\W*Cloud builder ' + b.n + '\\b', 'i').test(c.body)).pop();
     const nextH = [23, 0, 1, 2, 3, 4, 5].map((hh) => ({ hh, w: ((hh * 60 + b.m) - now + 1440) % 1440 })).sort((x, y) => x.w - y.w)[0];
     const working = cur.length > 0;
     h += `<div class="card bcard${working ? ' on' : ''}"><div class="bhead"><h3>Builder ${b.n}</h3><span class="pill ${working ? 'ok' : 'idle'}">${working ? 'Working' : 'Idle'}</span></div><p class="meta">${esc(b.does)} · next run ${clock(nextH.hh, b.m)} (${inWords(nextH.w)})</p>`;
@@ -655,13 +655,17 @@ function builderCards() {
       h += `<div class="now"><div class="meta">Now building · started ${ago(c.at)}</div><b>${rk === 'market' ? 'Market ' : ''}#${n} ${esc(i ? i.title : '')}</b>` + (i ? summaryHtml('b-' + k, i.body) : '') + '</div>';
     }
     if (done.length) h += '<div class="meta" style="margin-top:8px">Built this run</div>' + done.map(([k, c]) => `<p>✅ ${c.pr.repoKey === 'market' ? 'Market ' : ''}PR #${c.pr.number} ${esc(c.pr.title)}</p>`).join('');
-    if (!working && !done.length) h += `<p class="meta">${rep ? 'Last report ' + ago(rep.created_at) + ': ' + esc(rep.body.split('\n').slice(1).join(' ').replace(/[*#`]/g, '').trim().slice(0, 160)) + '…' : 'No report in the last 2 days.'}</p>`;
+    if (!working && !done.length) h += `<p class="meta">${rep ? 'Last report ' + ago(rep.created_at) + ': ' + esc(reportText(rep)) : 'No signed report yet. Builders sign their reports from tonight.'}</p>`;
     h += '</div>';
   }
   const unnamed = Object.entries(data.claims).filter(([k, c]) => !c.builder && (data.open || []).some((i) => i.repoKey + '#' + i.number === k && (i.labels || []).some((l) => l.name === 'in-progress')));
+  const old = data.reports.filter((c) => !/^\W*Cloud builder \d/i.test(c.body)).pop();
+  if (old && !data.reports.some((c) => /^\W*Cloud builder \d/i.test(c.body))) h += `<div class="card"><div class="meta">Newest builder report · ${ago(old.created_at)} (from before builders signed their number)</div><p>${esc(reportText(old))}</p></div>`;
   if (unnamed.length) h += '<p class="meta">Also being built (claimed before builders signed their number): ' + unnamed.map(([k]) => '#' + k.split('#')[1]).join(', ') + '</p>';
   return h;
 }
+
+function reportText(c) { return c.body.split('\n').slice(1).join(' ').replace(/[*#`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 220) + '…'; }
 
 // ---------- Start builders ----------
 const START_GAP_MIN = 30;
@@ -697,9 +701,9 @@ function failedInfo(line) {
   if (!i) return { ...base, kind: 'closed' };
   if (has('hold')) return { ...base, kind: 'hold' };
   if (draft) return { ...base, kind: 'draft', draft };
+  if (/present|paid call|with you|attended/i.test(why)) return { ...base, kind: 'present' };
   if (has('needs-anthony')) return { ...base, kind: 'question' };
   if (/waits? for/i.test(why)) return { ...base, kind: 'waits' };
-  if (/present|paid|with you|attended/i.test(why)) return { ...base, kind: 'present' };
   return { ...base, kind: 'other' };
 }
 function failedCard(line) {
