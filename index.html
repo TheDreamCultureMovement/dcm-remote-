@@ -567,9 +567,26 @@ function parseChoices(text) {
 }
 const xBtn = (key) => `<button class="x" data-act="toggle" data-key="${esc(key)}" aria-label="Close">✕</button>`;
 const cardText = (c, keys) => keys.filter((k) => c[k]).map((k) => `<p class="sum"><span>${esc(k)}</span>${esc(plain(c[k]))}</p>`).join('');
-function viewQuestion(i, old) {
+// How many builder-queue lines an answer here would free: the issue's own line,
+// plus every line that waits for it, directly or down a chain (Anthony, 17 Dec 2026).
+function queueFreed(rk, n) {
+  const parsed = queueParts().active.map((l) => {
+    const mk = l.match(/^(TheDreamCultureMovement\/dream-culture-market)?#(\d+)/); if (!mk) return null;
+    const w = l.match(/waits? for ([^;)]*)/i);
+    return { rk: mk[1] ? 'market' : 'dcm', n: +mk[2], waits: w ? [...w[1].matchAll(/#(\d+)/g)].map((m) => +m[1]) : [] };
+  }).filter(Boolean);
+  const seen = new Set(); const stack = [n];
+  if (parsed.some((p) => p.rk === rk && p.n === n)) seen.add(rk + '#' + n);
+  if (rk === 'dcm') while (stack.length) {
+    const x = stack.pop();
+    for (const p of parsed) { const k = p.rk + '#' + p.n; if (p.rk === 'dcm' && !seen.has(k) && p.waits.includes(x)) { seen.add(k); stack.push(p.n); } }
+  }
+  return seen.size;
+}
+function viewQuestion(i, old, freed) {
   const key = keyOf(i); const c = card(i.body);
-  let h = `<div class="card${open[key] ? ' opened' : ''}"><div class="meta">${i.repoKey === 'market' ? 'Market' : 'DCM'} #${i.number} · updated ${ago(i.updated_at)}</div><h3>${esc(i.title)}</h3>` + cardText(c, ['Needs you']);
+  const note = freed ? `<p class="sum"><span>Frees</span>${freed === 1 ? '1 queued job' : freed + ' queued jobs'} for the builders</p>` : '';
+  let h = `<div class="card${open[key] ? ' opened' : ''}"><div class="meta">${i.repoKey === 'market' ? 'Market' : 'DCM'} #${i.number} · updated ${ago(i.updated_at)}</div><h3>${esc(i.title)}</h3>` + note + cardText(c, ['Needs you']);
   if (!open[key]) return h + (old
     ? `<div class="btns"><button class="secondary" data-act="drop" data-key="${esc(key)}">Drop it</button><button class="primary" data-act="toggle" data-key="${esc(key)}">Read and decide</button></div></div>`
     : `<div class="btns" style="grid-template-columns:1fr"><button class="secondary" data-act="toggle" data-key="${esc(key)}">Read and decide</button></div></div>`);
@@ -604,8 +621,13 @@ function viewDecide() {
   let h = `<div class="seg2"><button data-act="sub" data-key="decide" aria-pressed="${decideSub === 'decide'}">Decide (${data.waiting.length})</button><button data-act="sub" data-key="read" aria-pressed="${decideSub === 'read'}">To read (${data.reading.length})</button></div>`;
   if (decideSub === 'read') return h + (data.reading.length ? data.reading.map(viewRead).join('') : '<div class="empty">Nothing to read.</div>');
   if (!data.waiting.length) return h + '<div class="empty">Nothing is waiting on you.</div>';
-  if (fresh.length) h += `<h2>Questions for you (${fresh.length})</h2>` + fresh.map((i) => viewQuestion(i)).join('');
-  if (old.length) h += `<h2>Old: no movement for over ${OLD_DAYS} days (${old.length})</h2>` + old.map((i) => viewQuestion(i, true)).join('');
+  // Questions that hold up the builder queue go first, most jobs freed first. A job you put on hold stays below.
+  const blocking = data.waiting.filter((i) => !has(i, 'hold')).map((i) => ({ i, f: queueFreed(i.repoKey, i.number) })).filter((x) => x.f > 0).sort((a, b) => b.f - a.f || a.i.number - b.i.number);
+  const isBlocking = (i) => blocking.some((x) => x.i === i);
+  if (blocking.length) h += `<h2>Holding up the builders (${blocking.length})</h2><p class="meta" style="margin:-4px 0 8px">Answer one and the next builder run can start it.</p>` + blocking.map((x) => viewQuestion(x.i, false, x.f)).join('');
+  const fresh2 = fresh.filter((i) => !isBlocking(i)), old2 = old.filter((i) => !isBlocking(i));
+  if (fresh2.length) h += `<h2>${blocking.length ? 'Other questions' : 'Questions for you'} (${fresh2.length})</h2>` + fresh2.map((i) => viewQuestion(i)).join('');
+  if (old2.length) h += `<h2>Old: no movement for over ${OLD_DAYS} days (${old2.length})</h2>` + old2.map((i) => viewQuestion(i, true)).join('');
   return h;
 }
 async function loadQuestion(key) {
